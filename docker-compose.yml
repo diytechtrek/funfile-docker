@@ -1,0 +1,14 @@
+services:
+  funfile-ip:
+    image: ghcr.io/diytechtrek/funfile-docker:latest
+    # build: .            # or build it yourself from this folder
+    container_name: funfile-ip
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - funfile-data:/data
+    # To register a VPN's IP instead of your home IP, share the VPN container's
+    # network, e.g.:  network_mode: "container:gluetun"
+
+volumes:
+  funfile-data:
