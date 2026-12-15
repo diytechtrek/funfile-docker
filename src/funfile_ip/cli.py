@@ -25,6 +25,7 @@ from .updater import STATE_FILE, DetectError, Updater, _parse_time, utcnow
 
 _LOGGER = logging.getLogger("funfile_ip")
 AUTH_RETRY_MINUTES = 60  # wait at least this long after FunFile rejects the credentials
+MAX_BACKOFF_MINUTES = 60  # longest wait between tries while FunFile keeps failing
 
 
 def _setup_logging(level: str) -> None:
@@ -39,12 +40,14 @@ def _setup_logging(level: str) -> None:
 def run_loop(updater: Updater, stop: threading.Event) -> int:
     cfg = updater.config
     _LOGGER.info("FunFile Seedbox IP %s starting: %s", __version__, cfg.describe())
+    funfile_failures = 0
     while True:
         wait = cfg.check_interval
         ok = False
         try:
             updater.check()
             ok = True
+            funfile_failures = 0
             _LOGGER.info(
                 "Checked: public IP %s, %s",
                 ", ".join(updater.public_ips),
@@ -55,7 +58,13 @@ def run_loop(updater: Updater, stop: threading.Event) -> int:
             _LOGGER.error(
                 "%s. Check FUNFILE_API_KEY and FUNFILE_SECRET; retrying in %s min", err, wait
             )
-        except (DetectError, FunFileError) as err:
+        except FunFileError as err:
+            # Wait twice as long after each failure in a row, up to an hour,
+            # so an outage at FunFile is not met with a steady stream of requests.
+            funfile_failures += 1
+            wait = max(wait, min(wait * 2 ** (funfile_failures - 1), MAX_BACKOFF_MINUTES))
+            _LOGGER.error("%s; retrying in %s min", err, wait)
+        except DetectError as err:
             _LOGGER.error("%s; retrying in %s min", err, wait)
         if cfg.run_once:
             return 0 if ok else 1
@@ -122,6 +131,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Configuration error: {err}", file=sys.stderr)
         return 2
     _setup_logging(cfg.log_level)
+    os.umask(0o077)
+    if cfg.webhook_url and cfg.webhook_url.lower().startswith("http://"):
+        _LOGGER.warning("WEBHOOK_URL uses plain http; your IPs are sent unencrypted")
 
     if command == "status":
         path = cfg.data_dir / STATE_FILE

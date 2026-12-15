@@ -126,7 +126,18 @@ share its network so the lookups go through the VPN:
 - Only public IP addresses are accepted (no private, local, carrier-grade NAT or reserved ranges).
 - Your public IP is trusted only when two independent lookup services agree on it.
 - No more than 20 requests a minute are sent to FunFile, whatever triggers them.
-- The container runs as an unprivileged user. Keep your `.env` file private.
+- If FunFile keeps failing, the container waits longer between tries (up to an hour).
+  If your IP still isn't on the list right after it was added, it waits an hour
+  before adding it again rather than trying on every check.
+- Settings saved in `/data` are checked when read back: only public IPs are used.
+- The container runs as an unprivileged user, and the compose files also make its
+  filesystem read-only (except `/data`) and drop all extra privileges.
+- The base image and the GitHub build tools are pinned to exact versions;
+  Dependabot proposes updates.
+- Anyone who can run `docker inspect` on your server can see environment
+  variables. To keep the key and secret out of them, use the `_FILE` settings
+  (see `docker-compose.secrets.yml`). Keep your `.env` file private.
+- The logs show your public IP. Remove it before posting logs publicly.
 
 ## Building it yourself
 

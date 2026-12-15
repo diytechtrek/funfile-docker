@@ -1,4 +1,5 @@
-FROM python:3.13-alpine
+# Pinned to an exact build so the image can't change under us; Dependabot proposes updates.
+FROM python:3.13-alpine@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d
 
 LABEL org.opencontainers.image.title="FunFile Seedbox IP" \
       org.opencontainers.image.description="Keeps your FunFile seedbox IP list in step with your public IP" \

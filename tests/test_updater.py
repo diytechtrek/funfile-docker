@@ -186,10 +186,53 @@ def test_ip_removed_on_website_is_added_back(tmp_path, funfile, net):
     funfile.ips.remove(HOME_IP)
     # Pretend the re-read period has passed.
     st = json.loads((tmp_path / "state.json").read_text())
-    st["listed_at"] = "2000-01-01T00:00:00+00:00"
+    st["listed_at"] = st["last_change"] = "2000-01-01T00:00:00+00:00"
     (tmp_path / "state.json").write_text(json.dumps(st))
     make_updater(tmp_path, funfile, net, list_refresh="1").check()
     assert HOME_IP in funfile.ips
+
+
+def test_ip_funfile_wont_keep_is_not_re_added_every_check(tmp_path, funfile, net):
+    """If FunFile drops our IP right after we add it, don't add it again every check."""
+    real_add = funfile.add
+    funfile.add = lambda ips: (real_add(ips), funfile.ips.remove(ips[0]))[0]
+    up = make_updater(tmp_path, funfile, net, list_refresh="1")
+    up.check()
+    adds = len([c for c in funfile.calls if c[0] == "add"])
+    for _ in range(3):
+        st = json.loads((tmp_path / "state.json").read_text())
+        st["listed_at"] = "2000-01-01T00:00:00+00:00"   # force a re-read each time
+        (tmp_path / "state.json").write_text(json.dumps(st))
+        up.check()
+    assert len([c for c in funfile.calls if c[0] == "add"]) == adds  # no more adds
+    assert not up.in_sync
+
+
+def test_tampered_state_file_is_not_trusted(tmp_path, funfile, net):
+    (tmp_path / "state.json").write_text(json.dumps({
+        "managed_ips": ["10.0.0.1", OWN_IP, 5],
+        "seedbox_ips": ["\x1b[31mred", OWN_IP],
+        "public_ips": "not-a-list",
+        "last_change": 12,
+    }))
+    up = make_updater(tmp_path, funfile, net)
+    assert up.managed_ips == [OWN_IP]
+    assert up.seedbox_ips == ["[31mred", OWN_IP]
+    assert up.public_ips == [] and up.last_change is None
+
+
+def test_backoff_while_funfile_fails(tmp_path, funfile, net, monkeypatch):
+    from funfile_ip.api import FunFileError
+    up = make_updater(tmp_path, funfile, net)
+    monkeypatch.setattr(up, "check", lambda: (_ for _ in ()).throw(FunFileError("HTTP 500")))
+    waits = []
+
+    class Stop:
+        def wait(self, seconds):
+            waits.append(seconds / 60)
+            return len(waits) >= 5
+    cli.run_loop(up, Stop())
+    assert waits == [10, 20, 40, 60, 60]
 
 
 def test_ipv6_kept_when_lookup_fails(tmp_path, funfile):
@@ -302,6 +345,9 @@ def test_client_signs_requests_and_never_redirects(monkeypatch):
     monkeypatch.setattr(api, "http_open", fake_open)
     client = FunFileClient("key", "secret")
     assert client.list() == ["81.2.69.10"]
+    monkeypatch.setattr(api, "http_open", lambda r, t, n: (200, b'{"seedbox_ips": ["1.2.3.4\\u001b[2J"]}'))
+    assert client.list() == ["1.2.3.4[2J"]  # control characters stripped
+    monkeypatch.setattr(api, "http_open", fake_open)
     client.add([NEW_IP])
     req = seen[-1]
     ts = req.get_header("X-timestamp")

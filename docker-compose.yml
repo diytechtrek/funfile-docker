@@ -4,6 +4,13 @@ services:
     # build: .            # or build it yourself from this folder
     container_name: funfile-ip
     restart: unless-stopped
+    # Hardening: no extra privileges, read-only filesystem except /data.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
     env_file: .env
     volumes:
       - funfile-data:/data

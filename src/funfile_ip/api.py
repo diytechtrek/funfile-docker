@@ -86,6 +86,11 @@ def http_open(req: urllib.request.Request, timeout: float, limit: int) -> tuple[
         return err.code, body
 
 
+def clean_text(value, limit: int = 64) -> str:
+    """Text from a server, cut short and without control characters (log safety)."""
+    return "".join(ch for ch in str(value) if ch.isprintable())[:limit]
+
+
 def validate_public_ip(value: str) -> str:
     """Return the normalised address, or raise ValueError if it is not public."""
     ip = ipaddress.ip_address(str(value).strip())
@@ -232,7 +237,7 @@ class FunFileClient:
         ips = data.get("seedbox_ips", [])
         if not isinstance(ips, list):
             raise FunFileError("FunFile returned an unexpected seedbox list")
-        return [str(ip)[:64] for ip in ips]
+        return [clean_text(ip) for ip in ips]
 
     def add(self, ips: list[str]) -> dict:
         return self._request("POST", "/add", {"seedbox_ips": ips})

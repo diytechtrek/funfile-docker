@@ -16,13 +16,18 @@ from .api import (
     USER_AGENT,
     FunFileClient,
     FunFileError,
+    clean_text,
     detect_public_ip,
     http_open,
+    parse_public_ips,
 )
 from .config import MODE_REPLACE, Config
 
 _LOGGER = logging.getLogger(__name__)
 STATE_FILE = "state.json"
+# If FunFile still lacks our IP right after we added it (a full list, say),
+# wait this long before trying again instead of adding it on every check.
+RETRY_MISSING = timedelta(minutes=60)
 LOCK_FILE = ".lock"
 
 
@@ -34,9 +39,13 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _ips(value) -> list[str]:
+    return parse_public_ips(value if isinstance(value, list) else None)[0]
+
+
 def _parse_time(value: str | None) -> datetime | None:
     try:
-        return datetime.fromisoformat(value) if value else None
+        return datetime.fromisoformat(value) if isinstance(value, str) and value else None
     except ValueError:
         return None
 
@@ -84,11 +93,13 @@ class Updater:
         except (OSError, ValueError) as err:
             _LOGGER.warning("Ignoring unreadable %s: %s", self._path, err)
             return
-        self.managed_ips = list(stored.get("managed_ips") or [])
+        # Only public IPs are trusted from disk, so an edited state file
+        # cannot make the container remove or add anything strange.
+        self.managed_ips = _ips(stored.get("managed_ips"))
         # The last list read from FunFile, so a restart need not read it again.
-        if stored.get("seedbox_ips") is not None:
-            self.seedbox_ips = list(stored["seedbox_ips"])
-        self.public_ips = list(stored.get("public_ips") or [])
+        if isinstance(stored.get("seedbox_ips"), list):
+            self.seedbox_ips = [clean_text(ip) for ip in stored["seedbox_ips"]]
+        self.public_ips = _ips(stored.get("public_ips"))
         self.listed_at = _parse_time(stored.get("listed_at"))
         self.last_change = _parse_time(stored.get("last_change"))
         self.last_check = _parse_time(stored.get("last_check"))
@@ -226,7 +237,19 @@ class Updater:
                     self.refresh_list()
                 changed = set(ips) != set(self.managed_ips)
                 missing = [ip for ip in ips if ip not in (self.seedbox_ips or [])]
-                if changed or missing:
+                retried_recently = (
+                    not changed
+                    and self.last_change is not None
+                    and utcnow() - self.last_change < RETRY_MISSING
+                )
+                if missing and retried_recently and self.config.auto_update:
+                    _LOGGER.warning(
+                        "Public IP %s is still not on your FunFile list after it was added; "
+                        "trying again within %s min",
+                        ", ".join(missing),
+                        int(RETRY_MISSING.total_seconds() // 60),
+                    )
+                elif changed or missing:
                     if self.config.auto_update:
                         _LOGGER.info(
                             "Public IP %s needs updating on FunFile (managed: %s)",
